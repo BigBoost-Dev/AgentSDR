@@ -29,12 +29,27 @@ export async function suppressEmailOutreach(
   reason: SuppressionReason,
   note?: string | null,
   sequenceStatus: Extract<OutreachLeadStatus, "bounced" | "suppressed"> = "suppressed",
-) {
+): Promise<void> {
+  await suppressEmailOutreachWithOutcome(email, reason, note, sequenceStatus);
+}
+
+/**
+ * suppressEmailOutreach that also says whether the address was new to the list:
+ * `newlySuppressed` is false for one already on it (a repeat click), so the
+ * unsubscribe route alerts once per address, not once per click.
+ */
+export async function suppressEmailOutreachWithOutcome(
+  email: string,
+  reason: SuppressionReason,
+  note?: string | null,
+  sequenceStatus: Extract<OutreachLeadStatus, "bounced" | "suppressed"> = "suppressed",
+): Promise<{ newlySuppressed: boolean }> {
   const normalized = email.trim().toLowerCase();
-  await db.transaction(async (tx) => {
-    await tx.insert(suppressionList)
+  return db.transaction(async (tx) => {
+    const inserted = await tx.insert(suppressionList)
       .values({ organizationId: currentOrganizationId(), email: normalized, reason, note: note ?? null })
-      .onConflictDoNothing({ target: [suppressionList.organizationId, suppressionList.email] });
+      .onConflictDoNothing({ target: [suppressionList.organizationId, suppressionList.email] })
+      .returning({ email: suppressionList.email });
     const leadIds = tx.select({ id: outreachLeads.id })
       .from(outreachLeads)
       .innerJoin(people, eq(outreachLeads.personId, people.id))
@@ -43,6 +58,7 @@ export async function suppressEmailOutreach(
     await tx.update(outreachLeads)
       .set({ sequenceStatus, nextSendAt: null, updatedAt: new Date() })
       .where(and(leadsInOrg(), inArray(outreachLeads.id, leadIds)));
+    return { newlySuppressed: inserted.length > 0 };
   });
 }
 
@@ -66,12 +82,13 @@ export async function suppressEmailOutreachEverywhere(
   email: string,
   reason: SuppressionReason,
   note?: string | null,
-): Promise<string[]> {
-  const organizationIds = await organizationsMailing(email);
-  for (const organizationId of organizationIds) {
-    await runInOrganization(organizationId, () => suppressEmailOutreach(email, reason, note));
+): Promise<{ organizationId: string; newlySuppressed: boolean }[]> {
+  const outcomes: { organizationId: string; newlySuppressed: boolean }[] = [];
+  for (const organizationId of await organizationsMailing(email)) {
+    const { newlySuppressed } = await runInOrganization(organizationId, () => suppressEmailOutreachWithOutcome(email, reason, note));
+    outcomes.push({ organizationId, newlySuppressed });
   }
-  return organizationIds;
+  return outcomes;
 }
 
 export async function removeFromSuppressionList(email: string) {
