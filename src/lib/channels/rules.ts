@@ -82,7 +82,10 @@ export type TimeZoneRule = Common & { kind: "timezone"; default: string };
 /** A time of day, "HH:mm", 24-hour. */
 export type ClockRule = Common & { kind: "time"; default: string };
 
-export type Rule = NumberRule | RangeRule | HoursRule | CountryRule | TimeZoneRule | ClockRule;
+/** One line of free text, e.g. a postal address. An empty string means none. */
+export type TextRule = Common & { kind: "text"; default: string; maxLength: number; placeholder?: string };
+
+export type Rule = NumberRule | RangeRule | HoursRule | CountryRule | TimeZoneRule | ClockRule | TextRule;
 
 export const CHANNEL_RULES = {
   email: [
@@ -130,6 +133,16 @@ export const CHANNEL_RULES = {
       max: 720,
       safe: { below: 15 },
       warning: "Follow-ups less than 15 minutes apart from one mailbox look automated.",
+    },
+    {
+      // Read by renderEmail (src/lib/outreach/render.ts) for every campaign email.
+      key: "footerAddress",
+      kind: "text",
+      label: "Postal address in the footer",
+      help: "Printed in small grey type above the unsubscribe link of every campaign email. US law (CAN-SPAM) asks commercial email to carry the sender's postal address.",
+      default: "",
+      maxLength: 200,
+      placeholder: "Company, street, city, state, ZIP, country",
     },
   ],
   linkedin: [
@@ -407,6 +420,7 @@ type ValueOf<R> = R extends { kind: "number" } ? number
   : R extends { kind: "country" } ? string
   : R extends { kind: "timezone" } ? string
   : R extends { kind: "time" } ? string
+  : R extends { kind: "text" } ? string
   : never;
 export type ChannelRuleValues<C extends Channel> = {
   [R in (typeof CHANNEL_RULES)[C][number] as R["key"]]: ValueOf<R>;
@@ -483,12 +497,19 @@ export function ruleError(rule: Rule, value: unknown): string | null {
       return typeof value === "string" && value !== "" && isTimeZone(value) ? null : `${rule.label}: unknown time zone`;
     case "time":
       return typeof value === "string" && HHMM.test(value) ? null : `${rule.label}: times must look like 09:00`;
+    case "text": {
+      if (typeof value !== "string") return `${rule.label} must be text`;
+      if (/[\r\n]/.test(value)) return `${rule.label} must fit on one line`;
+      if (value.trim().length > rule.maxLength) return `${rule.label} can be at most ${rule.maxLength} characters`;
+      return null;
+    }
   }
 }
 
 /** A valid value in its stored form: time zones under their current IANA name. */
 function normalize(rule: Rule, value: unknown): unknown {
   if (rule.kind === "timezone") return resolveTimeZone(value as string);
+  if (rule.kind === "text") return (value as string).trim();
   if (rule.kind === "hours" && value !== null) {
     const h = value as WeeklyHours;
     return { ...h, days: [...new Set(h.days)].sort((a, b) => a - b) };

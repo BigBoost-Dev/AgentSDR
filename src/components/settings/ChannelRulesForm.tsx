@@ -39,6 +39,8 @@ function describeDefault(rule: Rule): string {
     case "timezone":
     case "time":
       return rule.default;
+    case "text":
+      return rule.default || "none";
   }
 }
 
@@ -283,6 +285,21 @@ export function ChannelRulesForm({
                     <div className="w-full text-left">
                       <CountryInput id={id} value={value as string} onChange={(v) => set(rule.key, v)} disabled={!canEdit} />
                     </div>
+                  )}
+                  {rule.kind === "text" && (
+                    <Input.Root size="small" className="w-full sm:max-w-md">
+                      <Input.Wrapper>
+                        <Input.Input
+                          id={id}
+                          type="text"
+                          value={value as string}
+                          placeholder={rule.placeholder}
+                          maxLength={rule.maxLength}
+                          onChange={(e) => set(rule.key, e.target.value)}
+                          disabled={!canEdit}
+                        />
+                      </Input.Wrapper>
+                    </Input.Root>
                   )}
                   {error && <p role="alert" className="text-paragraph-xs text-error-base">{error}</p>}
                   {warning && <Callout tone="warning" className="w-full py-2 text-left">{warning}</Callout>}

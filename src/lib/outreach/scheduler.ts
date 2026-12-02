@@ -245,7 +245,8 @@ async function sendNextStep(
   // Body goes through the shared renderer so the preview and the real send can
   // never drift — composing the steps here by hand is exactly how the HTML
   // footer ended up correct in preview but stale in sends.
-  const { body, html } = renderEmail(step, lead, mailbox.signatureHtml);
+  const { footerAddress } = await channelRules("email");
+  const { body, html } = renderEmail(step, lead, mailbox.signatureHtml, { footerAddress });
 
   // The unique (lead, step) index is the durable provider-call claim. If a
   // worker crashes after Gmail accepts the message but before local state is

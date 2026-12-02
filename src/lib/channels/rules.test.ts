@@ -71,6 +71,15 @@ describe("validation", () => {
     expect(ruleError(country, "in")).not.toBeNull();
     expect(ruleError(country, "IND")).not.toBeNull();
   });
+  test("text: one line, at most its length, stored trimmed", () => {
+    const address = CHANNEL_RULES.email.find((rule) => rule.key === "footerAddress")!;
+    expect(ruleError(address, "")).toBeNull();
+    expect(ruleError(address, "BigBoost AI LLC, 30 N Gould St Ste R, Sheridan, WY 82801, United States")).toBeNull();
+    expect(ruleError(address, "line one\nline two")).toContain("one line");
+    expect(ruleError(address, "x".repeat(201))).toContain("at most 200");
+    expect(ruleError(address, 5)).not.toBeNull();
+    expect(validateValues("email", { footerAddress: "  BigBoost AI LLC  " })).toEqual({ ok: true, values: { footerAddress: "BigBoost AI LLC" } });
+  });
   test("validateValues refuses unknown keys and returns clean values", () => {
     expect(validateValues("email", { nope: 1 })).toEqual({ ok: false, error: "Unknown setting: nope" });
     expect(validateValues("email", { dailySendLimit: 500 }).ok).toBe(false);

@@ -48,9 +48,14 @@ export function fillTemplate(
  * CAN-SPAM and its equivalents require a working opt-out in commercial email,
  * and both Gmail and Outlook weight one-click unsubscribe when scoring spam,
  * so removing it costs deliverability as well as compliance.
+ *
+ * `footerAddress` (Settings → Email → Sending rules) is the sender's postal
+ * address, which CAN-SPAM also asks for. It sits in the same footer, one line
+ * above the unsubscribe link; empty means no address line.
  */
-export function appendUnsubscribeFooter(body: string, leadEmail: string): string {
-  return `${body}\n\n---\nDon't want to hear from us again? Unsubscribe: ${unsubscribeUrl(leadEmail)}`;
+export function appendUnsubscribeFooter(body: string, leadEmail: string, footerAddress = ""): string {
+  const address = footerAddress.trim();
+  return `${body}\n\n---\n${address ? `${address}\n` : ""}Don't want to hear from us again? Unsubscribe: ${unsubscribeUrl(leadEmail)}`;
 }
 
 /** Human-facing opt-out page — what the footer link points at. */
@@ -153,7 +158,7 @@ export function renderEmail(
   step: { subject: string; body: string },
   lead: RenderableLead,
   signatureHtml: string | null,
-  opts: { includeUnsubscribeFooter?: boolean } = {},
+  opts: { includeUnsubscribeFooter?: boolean; footerAddress?: string } = {},
 ): { subject: string; body: string; html: string } {
   const subject = fillTemplate(step.subject, lead.variables);
   const withSignature = applySignature(fillTemplate(step.body, lead.variables), signatureHtml);
@@ -167,16 +172,18 @@ export function renderEmail(
   // across two lines and reads as spam.
   return {
     subject,
-    body: appendUnsubscribeFooter(withSignature, lead.email),
-    html: toHtmlBody(withSignature) + unsubscribeFooterHtml(lead.email),
+    body: appendUnsubscribeFooter(withSignature, lead.email, opts.footerAddress),
+    html: toHtmlBody(withSignature) + unsubscribeFooterHtml(lead.email, opts.footerAddress),
   };
 }
 
-/** HTML counterpart of appendUnsubscribeFooter — same link, readable anchor text. */
-export function unsubscribeFooterHtml(leadEmail: string): string {
+/** HTML counterpart of appendUnsubscribeFooter — same link, readable anchor text, same small grey type for the address. */
+export function unsubscribeFooterHtml(leadEmail: string, footerAddress = ""): string {
   const url = unsubscribeUrl(leadEmail);
+  const address = footerAddress.trim();
   return (
     `<br />\n<br />\n<span style="color:#8a8a8a;font-size:12px">` +
+    (address ? `${escapeHtml(address)}<br />\n` : "") +
     `Don't want to hear from us again? <a href="${url}" style="color:#8a8a8a">Unsubscribe</a>` +
     `</span>`
   );

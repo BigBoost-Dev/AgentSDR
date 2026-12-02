@@ -5,6 +5,7 @@ import { companies, people } from "@/lib/leads/schema";
 import { personVariables } from "@/lib/leads/variables";
 import { outreachLeads, mailboxes } from "@/lib/outreach/schema";
 import { renderEmail } from "@/lib/outreach/render";
+import { channelRules } from "@/lib/channels/rules.server";
 import { inOrg } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "@/lib/outreach/orgScope";
 import { withOrgContext, authContextErrorResponse } from "@/lib/auth/context";
@@ -54,7 +55,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         : (await db.select().from(mailboxes).where(inOrg(mailboxes)).orderBy(asc(mailboxes.createdAt)).limit(1))[0];
 
       const variables = personVariables(row.person, row.company);
-      const rendered = renderEmail(step, { email: row.person.email, variables }, mailbox?.signatureHtml ?? null);
+      const { footerAddress } = await channelRules("email");
+      const rendered = renderEmail(step, { email: row.person.email, variables }, mailbox?.signatureHtml ?? null, { footerAddress });
 
       // Report which {{tokens}} the template used but this lead can't fill, so an
       // empty subject line is caught here rather than after the send.
