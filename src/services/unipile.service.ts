@@ -3,6 +3,7 @@ import axios from "axios";
 import { requirePlatformCredentials } from "@/lib/platform/credentials";
 import { serializeError } from "@/lib/linkedin/serializeError";
 import { firstDegreeFromProfile, isInvitationGoneError } from "@/lib/linkedin/inviteWithdrawal";
+import { currentLinkedinPositions, type LinkedinPosition } from "@/lib/linkedin/profileEmployment";
 import { inferLinkedinApi, linkedinLookupIdentifier, normalizeEmail, normalizeLinkedinSlug, type LinkedinApiHint } from "@/lib/leads/identity";
 
 let _client: { key: string; client: UnipileClient } | null = null;
@@ -82,18 +83,19 @@ export interface LinkedInProfile {
   profilePictureUrl: string | null;
   location: string | null;
   headline: string;
-  currentTitle: string | null;
-  currentCompanyName: string | null;
+  /**
+   * Every current job, in profile order. Not just the first: LinkedIn lists
+   * side roles as current jobs too, often above the main one, so which one
+   * belongs to the lead is decided against the lead's own company
+   * (linkedinEmploymentFill in @/lib/linkedin/profileEmployment).
+   */
+  currentPositions: LinkedinPosition[];
   leadData: Record<string, unknown>;
 }
 
 export function mapLinkedinProfile(raw: unknown): LinkedInProfile {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- raw, untyped Unipile profile payload; every field is type-checked at use
   const p = raw as Record<string, any>;
-  const currentExperience = Array.isArray(p.work_experience)
-    ? p.work_experience.find((item: unknown) => item && typeof item === "object" && (item as { current?: boolean }).current)
-      ?? p.work_experience[0]
-    : null;
   const contactEmails = Array.isArray(p.contact_info?.emails) ? p.contact_info.emails : [];
   const email = contactEmails.map((value: unknown) => {
     if (typeof value === "string") return normalizeEmail(value);
@@ -113,8 +115,7 @@ export function mapLinkedinProfile(raw: unknown): LinkedInProfile {
     profilePictureUrl: typeof p.profile_picture_url === "string" ? p.profile_picture_url : null,
     location: typeof p.location === "string" ? p.location : null,
     headline: typeof p.headline === "string" ? p.headline : "",
-    currentTitle: typeof currentExperience?.position === "string" ? currentExperience.position : null,
-    currentCompanyName: typeof currentExperience?.company === "string" ? currentExperience.company : null,
+    currentPositions: currentLinkedinPositions(p),
     leadData: p,
   };
 }

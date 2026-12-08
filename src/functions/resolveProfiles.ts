@@ -5,11 +5,12 @@ import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { enrichPersonById, withLeadTransaction } from "@/lib/leads/records";
 import { campaigns, connections, leads as leadsTable, messages } from "@/lib/linkedin/schema";
-import { getProfile } from "@/services/unipile.service";
+import { getProfile, type LinkedInProfile } from "@/services/unipile.service";
 import type { LinkedInAccount } from "@/lib/linkedin/schema";
 import { serializeError } from "@/lib/linkedin/serializeError";
 import { claimLeadForResolution, recordResolveFailure } from "@/lib/linkedin/inviteRetry.server";
 import { pendingLeadsResolvableByAccount } from "@/lib/linkedin/leadOutreachEligibility";
+import { linkedinEmploymentFill } from "@/lib/linkedin/profileEmployment";
 import { normalizeLinkedinApiHint, publicSlugFromSourceIdentifier } from "@/lib/leads/identity";
 import { channelRules } from "@/lib/channels/rules.server";
 import { pickInRange } from "@/lib/channels/rules";
@@ -81,89 +82,7 @@ export const resolveProfiles = async (
         throw new Error("Unipile returned no canonical public LinkedIn identifier");
       }
 
-      const profileExtras = { ...profile.leadData };
-      for (const mappedKey of [
-        "provider_id",
-        "user_provider_id",
-        "public_identifier",
-        "public_profile_url",
-        "first_name",
-        "last_name",
-        "headline",
-        "profile_picture_url",
-        "location",
-      ]) {
-        delete profileExtras[mappedKey];
-      }
-
-      const resolvedFirstName = profile.firstName?.trim() || null;
-      const resolvedLastName = profile.lastName?.trim() || null;
-      const resolvedFullName = [resolvedFirstName, resolvedLastName].filter(Boolean).join(" ") || null;
-
-      await withLeadTransaction(async (tx) => {
-        const person = await enrichPersonById(tx, lead.personId, {
-          email: lead.person.email ?? profile.email,
-          linkedinUrl: publicIdentifier,
-          firstName: resolvedFirstName,
-          lastName: resolvedLastName,
-          fullName: resolvedFullName,
-          title: profile.currentTitle ?? profile.headline,
-          profilePictureUrl: profile.profilePictureUrl,
-          company: lead.company
-            ? { domain: lead.company.domain, name: profile.currentCompanyName ?? lead.company.name }
-            : profile.currentCompanyName
-              ? { name: profile.currentCompanyName }
-              : null,
-          raw: {
-            ...(lead.person.raw ?? {}),
-            ...profileExtras,
-            ...(profile.location ? { location: profile.location } : {}),
-          },
-          source: `enrichment:linkedin-profile:${lead.id}`,
-        }, { replaceNames: Boolean(resolvedFullName) });
-
-        const [duplicate] = lead.campaignId
-          ? await tx
-              .select({ id: leadsTable.id })
-              .from(leadsTable)
-              .where(and(
-                inOrg(leadsTable),
-                eq(leadsTable.personId, person.id),
-                eq(leadsTable.campaignId, lead.campaignId),
-                ne(leadsTable.id, lead.id),
-              ))
-              .limit(1)
-          : [];
-        if (duplicate) {
-          const [message] = await tx.select({ id: messages.id }).from(messages).where(and(inOrg(messages), eq(messages.leadId, lead.id))).limit(1);
-          const [connection] = await tx.select({ id: connections.id }).from(connections).where(and(inOrg(connections), eq(connections.leadId, lead.id))).limit(1);
-          if (message || connection) {
-            throw new Error(
-              `Cannot collapse duplicate campaign Lead ${lead.id}: it already has message or connection history`,
-            );
-          }
-          await tx.delete(leadsTable).where(and(inOrg(leadsTable), eq(leadsTable.id, lead.id)));
-          return;
-        }
-        await tx
-          .update(leadsTable)
-          .set({
-            personId: person.id,
-            providerId: profile.providerId,
-            linkedinUrl: publicIdentifier,
-            name: resolvedFullName ?? lead.name,
-            headline: profile.headline.trim() || lead.headline,
-            location: profile.location ?? lead.location,
-            profilePictureUrl: profile.profilePictureUrl ?? lead.profilePictureUrl,
-            leadData: { ...((lead.leadData as Record<string, unknown> | null) ?? {}), ...profile.leadData },
-            sourceLinkedinIdentifier: null,
-            sourceLinkedinApi: null,
-            resolveRetryCount: 0,
-            resolveNextAttemptAt: null,
-            resolveLastError: null,
-          })
-          .where(and(inOrg(leadsTable), eq(leadsTable.id, lead.id)));
-      });
+      await saveResolvedProfile(lead, profile, publicIdentifier);
 
       console.log(`[resolveProfiles] ${sourceIdentifier} → ${publicIdentifier} (${profile.providerId})`);
       resolved++;
@@ -176,3 +95,106 @@ export const resolveProfiles = async (
 
   console.log(`[resolveProfiles] Done — resolved: ${resolved}, failed: ${failed}`);
 };
+
+export type PendingResolutionLead = typeof leadsTable.$inferSelect & {
+  person: typeof people.$inferSelect;
+  company: typeof companies.$inferSelect | null;
+};
+
+/**
+ * Writes one looked-up LinkedIn profile onto its Person and campaign Lead.
+ * The title and company name feed approved copy ({{title}}, {{companyName}}):
+ * one that is already set is never replaced, and an empty one is filled only
+ * from the current job at the lead's own company, never simply the first
+ * current job on the profile, which is often a side role.
+ */
+export async function saveResolvedProfile(
+  lead: PendingResolutionLead,
+  profile: LinkedInProfile,
+  publicIdentifier: string,
+): Promise<void> {
+  const profileExtras = { ...profile.leadData };
+  for (const mappedKey of [
+    "provider_id",
+    "user_provider_id",
+    "public_identifier",
+    "public_profile_url",
+    "first_name",
+    "last_name",
+    "headline",
+    "profile_picture_url",
+    "location",
+  ]) {
+    delete profileExtras[mappedKey];
+  }
+
+  const resolvedFirstName = profile.firstName?.trim() || null;
+  const resolvedLastName = profile.lastName?.trim() || null;
+  const resolvedFullName = [resolvedFirstName, resolvedLastName].filter(Boolean).join(" ") || null;
+  const email = lead.person.email ?? profile.email;
+  const fill = linkedinEmploymentFill({ ...lead.person, email }, lead.company, profile.currentPositions);
+
+  await withLeadTransaction(async (tx) => {
+    const person = await enrichPersonById(tx, lead.personId, {
+      email,
+      linkedinUrl: publicIdentifier,
+      firstName: resolvedFirstName,
+      lastName: resolvedLastName,
+      fullName: resolvedFullName,
+      title: fill.title,
+      profilePictureUrl: profile.profilePictureUrl,
+      // No company when there is nothing to fill: the Person keeps its company
+      // link, and the company record (shared by everyone at that company) is
+      // left alone.
+      company: fill.companyName ? { domain: lead.company?.domain ?? null, name: fill.companyName } : null,
+      raw: {
+        ...(lead.person.raw ?? {}),
+        ...profileExtras,
+        ...(profile.location ? { location: profile.location } : {}),
+      },
+      source: `enrichment:linkedin-profile:${lead.id}`,
+    }, { replaceNames: Boolean(resolvedFullName), keepTitleAndCompanyName: true });
+
+    const [duplicate] = lead.campaignId
+      ? await tx
+          .select({ id: leadsTable.id })
+          .from(leadsTable)
+          .where(and(
+            inOrg(leadsTable),
+            eq(leadsTable.personId, person.id),
+            eq(leadsTable.campaignId, lead.campaignId),
+            ne(leadsTable.id, lead.id),
+          ))
+          .limit(1)
+      : [];
+    if (duplicate) {
+      const [message] = await tx.select({ id: messages.id }).from(messages).where(and(inOrg(messages), eq(messages.leadId, lead.id))).limit(1);
+      const [connection] = await tx.select({ id: connections.id }).from(connections).where(and(inOrg(connections), eq(connections.leadId, lead.id))).limit(1);
+      if (message || connection) {
+        throw new Error(
+          `Cannot collapse duplicate campaign Lead ${lead.id}: it already has message or connection history`,
+        );
+      }
+      await tx.delete(leadsTable).where(and(inOrg(leadsTable), eq(leadsTable.id, lead.id)));
+      return;
+    }
+    await tx
+      .update(leadsTable)
+      .set({
+        personId: person.id,
+        providerId: profile.providerId,
+        linkedinUrl: publicIdentifier,
+        name: resolvedFullName ?? lead.name,
+        headline: profile.headline.trim() || lead.headline,
+        location: profile.location ?? lead.location,
+        profilePictureUrl: profile.profilePictureUrl ?? lead.profilePictureUrl,
+        leadData: { ...((lead.leadData as Record<string, unknown> | null) ?? {}), ...profile.leadData },
+        sourceLinkedinIdentifier: null,
+        sourceLinkedinApi: null,
+        resolveRetryCount: 0,
+        resolveNextAttemptAt: null,
+        resolveLastError: null,
+      })
+      .where(and(inOrg(leadsTable), eq(leadsTable.id, lead.id)));
+  });
+}

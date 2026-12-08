@@ -64,6 +64,16 @@ Each release lists the database migrations it needs; see
   `CONNECTED`, so such a reply neither reached the CRM nor stopped the
   sequence. The statuses that count as a reply are now one tested helper
   (`src/lib/linkedin/replyStatus.ts`).
+- **The LinkedIn profile lookup no longer renames a lead's company or changes
+  their title, 2026-12-08.** It replaced both with the first current job on
+  the LinkedIn profile, which is often a side role (a personal business, a
+  board seat), and renamed the shared company record, so `{{companyName}}`
+  and `{{title}}` changed in approved copy. Now a company name or title that
+  is already set (typed, or kept from the import) is never replaced, and an
+  empty one is filled only from the current job at the lead's own company,
+  matched by the company's name or domain
+  (`src/lib/linkedin/profileEmployment.ts`). The LinkedIn headline is no
+  longer used as a job title.
 
 - **AI assistants (MCP), 2026-11-13.** AgentSDR is an MCP server at
   `/api/mcp`. Connect Claude (web and desktop), Claude Code, Cursor or any

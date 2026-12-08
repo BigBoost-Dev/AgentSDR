@@ -18,6 +18,13 @@ export type LeadMutationContext = {
   companyCache?: Map<string, typeof companies.$inferSelect>;
   personCache?: Map<string, PersonSnapshot>;
   replaceNames?: boolean;
+  /**
+   * Enrichment from an outside profile (the LinkedIn lookup): keep a title, a
+   * company name or a company link that is already set, and only fill an empty
+   * one. Both feed approved copy ({{title}}, {{companyName}}). Imports leave
+   * this unset, since an import is the operator's own data.
+   */
+  keepTitleAndCompanyName?: boolean;
 };
 
 export type CanonicalPersonInput = {
@@ -99,6 +106,31 @@ export function mergePersonRaw(
   return { ...(existing ?? {}), ...incoming };
 }
 
+/** The value written: with keepTitleAndCompanyName a value already set wins, otherwise the incoming one does. */
+function keepOrReplace(existing: string | null, incoming: string | null, context?: LeadMutationContext): string | null {
+  return context?.keepTitleAndCompanyName && existing?.trim() ? existing : incoming ?? existing;
+}
+
+/** Raw keys that {{title}} / {{jobTitle}} and {{company}} / {{companyName}} render (case-insensitive). */
+const RAW_EMPLOYMENT_KEY_GROUPS = [new Set(["title", "jobtitle"]), new Set(["company", "companyname"])];
+
+/**
+ * mergePersonRaw, except that with keepTitleAndCompanyName a title or company
+ * name the person already carries in raw (what the templates render when the
+ * typed column or company record has none) is not replaced.
+ */
+function mergePersonRawForContext(
+  existing: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown>,
+  context?: LeadMutationContext,
+): Record<string, unknown> {
+  if (!context?.keepTitleAndCompanyName) return mergePersonRaw(existing, incoming);
+  const keptGroups = RAW_EMPLOYMENT_KEY_GROUPS.filter((group) => Object.entries(existing ?? {})
+    .some(([key, value]) => group.has(key.toLowerCase()) && typeof value === "string" && value.trim()));
+  return mergePersonRaw(existing, Object.fromEntries(Object.entries(incoming)
+    .filter(([key]) => !keptGroups.some((group) => group.has(key.toLowerCase())))));
+}
+
 async function lockIdentities(tx: LeadExecutor, identities: string[]) {
   // Identities are unique per organization, so the lock is too: two
   // organizations importing the same email must not queue behind each other.
@@ -123,14 +155,15 @@ export async function upsertCompany(
   };
   const cached = context?.companyCache?.get(domain);
   if (cached) {
-    const unchanged = (values.name === null || cached.name === values.name)
+    const name = keepOrReplace(cached.name, values.name, context);
+    const unchanged = name === cached.name
       && (values.linkedinUrl === null || cached.linkedinUrl === values.linkedinUrl)
       && Object.entries(values.raw).every(([key, value]) => cached.raw?.[key] === value);
     if (unchanged) return cached;
     const [updated] = await tx
       .update(companies)
       .set({
-        name: values.name ?? cached.name,
+        name,
         linkedinUrl: values.linkedinUrl ?? cached.linkedinUrl,
         raw: { ...(cached.raw ?? {}), ...values.raw },
         updatedAt: new Date(),
@@ -148,7 +181,7 @@ export async function upsertCompany(
     const [updated] = await tx
       .update(companies)
       .set({
-        name: values.name ?? existing.name,
+        name: keepOrReplace(existing.name, values.name, context),
         linkedinUrl: values.linkedinUrl ?? existing.linkedinUrl,
         raw: { ...(existing.raw ?? {}), ...values.raw },
         updatedAt: new Date(),
@@ -221,11 +254,11 @@ export async function upsertPerson(tx: LeadExecutor, input: CanonicalPersonInput
         firstName: next.firstName,
         lastName: next.lastName,
         fullName: next.fullName,
-        title: next.title ?? existing.title,
+        title: keepOrReplace(existing.title, next.title, context),
         profilePictureUrl: next.profilePictureUrl ?? existing.profilePictureUrl,
         phone: next.phone ?? existing.phone,
-        companyId: next.companyId ?? existing.companyId,
-        raw: mergePersonRaw(existing.raw, next.raw),
+        companyId: keepOrReplace(existing.companyId, next.companyId, context),
+        raw: mergePersonRawForContext(existing.raw, next.raw, context),
         updatedAt: new Date(),
       })
       .where(and(inOrg(people), eq(people.id, existing.id)))
@@ -321,11 +354,11 @@ export async function enrichPersonById(tx: LeadExecutor, personId: string, input
     email,
     linkedinUrl,
     ...names,
-    title: clean(input.title) ?? existing.title,
+    title: keepOrReplace(existing.title, clean(input.title), context),
     profilePictureUrl: clean(input.profilePictureUrl) ?? existing.profilePictureUrl,
     phone: clean(input.phone) ?? existing.phone,
-    companyId: company?.id ?? existing.companyId,
-    raw: mergePersonRaw(existing.raw, nextRaw),
+    companyId: keepOrReplace(existing.companyId, company?.id ?? null, context),
+    raw: mergePersonRawForContext(existing.raw, nextRaw, context),
     updatedAt: new Date(),
   }).where(and(inOrg(people), eq(people.id, personId))).returning();
   context?.personCache?.set(updated.id, updated);
