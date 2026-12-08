@@ -32,14 +32,15 @@ export type ConnectionItem = {
   crm: InboxCrmSummary | null;
 };
 
-/** Default messages list: campaign leads only (any status). */
+/**
+ * Every conversation the app keeps: campaign leads (any status) and outreach
+ * contacts without a lead on the account. Personal chats are never listed
+ * (src/lib/linkedin/outreachContact.ts), so there is no "Connections only" tab.
+ */
 export const ALL_LEADS_FILTER = "all_leads";
 
 /** Default messages status filter — show replied leads first. */
 export const DEFAULT_MESSAGES_STATUS_FILTER: LeadStatus = "REPLIED";
-
-/** LinkedIn connections with no linked campaign lead. */
-export const CONNECTIONS_ONLY_FILTER = "connections_only";
 
 /** Conversations whose latest canonical message came from the prospect. */
 export const UNREPLIED_FILTER = "unreplied";

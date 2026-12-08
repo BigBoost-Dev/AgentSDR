@@ -5,6 +5,8 @@ import { campaigns, connections, leads, linkedInAccounts, webhookEvents } from "
 import { isLateInvitationEcho, isLinkedinReplyStatus } from "@/lib/linkedin/replyStatus";
 import { saveInboundMessage } from "@/lib/linkedin/messages/inboundMessage";
 import { processLeadAcceptance } from "@/lib/linkedin/acceptanceMessage";
+import { NOT_OUTREACH_CONTACT, counterpartPublicIdentifier } from "@/lib/linkedin/outreachContact";
+import { isKeptChat, isOutreachContact } from "@/lib/linkedin/outreachContact.server";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
 import { serializeError } from "@/lib/linkedin/serializeError";
 import { companies, people } from "@/lib/leads/schema";
@@ -14,6 +16,7 @@ import {
   beginWebhookDelivery,
   failWebhookEvent,
   finishWebhookEvent,
+  finishWebhookEventWithoutContent,
   internalWebhookReplayId,
 } from "@/lib/linkedin/webhooks/inbox";
 import { currentOrganizationId, inOrg, maybeCurrentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
@@ -153,9 +156,18 @@ async function handle(req: NextRequest, body: WebhookBody) {
         // sender.* is our own LinkedIn account on echoed outbound messages.
         // Treating it as the counterparty creates a bogus Connection and CRM
         // identity exception for ourselves, so an echo without a resolvable
-        // attendee is not safe to ingest.
-        log.warn(`is_sender=true but no counterparty attendee found — skipping unresolved echo`);
-        await finish("skipped");
+        // attendee is not safe to ingest. In a chat the app keeps, it is
+        // skipped as before; in any other chat, the ledger keeps nothing of it.
+        if (chatId && accountLinkedinId && (await isKeptChat(accountLinkedinId, chatId))) {
+          log.warn(`is_sender=true but no counterparty attendee found — skipping unresolved echo`);
+          await finish("skipped");
+          return response;
+        }
+        await finishWebhookEventWithoutContent(
+          webhookEvent.id,
+          body,
+          "Our own message with no other person in the chat — not stored",
+        );
         return response;
       }
     }
@@ -171,8 +183,6 @@ async function handle(req: NextRequest, body: WebhookBody) {
     // do NOT skip it here. We only skip is_sender messages that are NOT acceptance echoes
     // (e.g. our own follow-up messages being echoed back after sending).
     // The acceptance echo check happens further down once we know the lead's status.
-
-    log.info(`Sender: ${participantName ?? participantProviderId} | chatId: ${chatId ?? "none"} | message: "${messageText.slice(0, 60)}${messageText.length > 60 ? "…" : ""}"`);
 
     const [account] = await db
       .select()
@@ -214,8 +224,27 @@ async function handle(req: NextRequest, body: WebhookBody) {
     if (lead) {
       log.info(`Lead found: ${lead.linkedinUrl} (status: ${lead.status})`);
     } else {
-      log.warn(`No lead found for providerId=${participantProviderId} — message will be saved to connection only`);
+      log.info(`No lead on this account for providerId=${participantProviderId}`);
     }
+
+    // Only conversations with outreach contacts are AgentSDR's to keep
+    // (src/lib/linkedin/outreachContact.ts). Anyone else is the account owner's
+    // own business: no Connection, no Message, and the ledger keeps nothing of
+    // the person or the text. A lead's message never reaches this check.
+    const publicIdentifier = counterpartPublicIdentifier(body, participantProviderId);
+    if (!lead) {
+      if (!(await isOutreachContact({ providerId: participantProviderId, publicIdentifier }))) {
+        await finishWebhookEventWithoutContent(
+          webhookEvent.id,
+          body,
+          `Message from someone who is ${NOT_OUTREACH_CONTACT} — not stored`,
+        );
+        return response;
+      }
+      log.info(`Sender is an outreach contact without a lead on this account — keeping the conversation`);
+    }
+
+    log.info(`Sender: ${participantName ?? participantProviderId} | chatId: ${chatId ?? "none"} | message: "${messageText.slice(0, 60)}${messageText.length > 60 ? "…" : ""}"`);
 
     // Personal campaigns are private outreach — never forward their replies to AgentSDR's CRM.
     const isPersonalCampaignLead = lead?.campaign?.type === "PERSONAL";
@@ -228,7 +257,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
         name: lead?.name ?? participantName,
         headline: lead?.headline ?? participantHeadline,
         profilePictureUrl: lead?.profilePictureUrl ?? null,
-        linkedinUrl: lead?.linkedinUrl ?? null,
+        linkedinUrl: lead?.linkedinUrl ?? publicIdentifier ?? null,
         chatId: chatId ?? null,
         leadId: lead?.id ?? null,
         linkedinAccountId: account.id,
@@ -244,7 +273,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
           chatId: chatId ?? undefined,
           name: lead?.name ?? participantName ?? undefined,
           headline: lead?.headline ?? participantHeadline ?? undefined,
-          linkedinUrl: lead?.linkedinUrl ?? undefined,
+          linkedinUrl: lead?.linkedinUrl ?? publicIdentifier ?? undefined,
           ...(lead && { profilePictureUrl: lead.profilePictureUrl, leadId: lead.id }),
           updatedAt: new Date(),
         },
@@ -263,10 +292,11 @@ async function handle(req: NextRequest, body: WebhookBody) {
         await finish("skipped");
         return response;
       }
-      // Keep unsolicited LinkedIn messages visible in the LinkedIn inbox, but
-      // do not turn every connection message into CRM work. A CRM record is
-      // created only for a Person we actually enrolled in outreach, matching
-      // the Gmail rule that ignores senders who were never outreach targets.
+      // An outreach contact without a lead on this account (rule b or c in
+      // outreachContact.ts): keep the message visible in the LinkedIn inbox,
+      // but do not turn it into CRM work. A CRM record is created only for a
+      // lead of this account, matching the Gmail rule that ignores senders who
+      // were never outreach targets.
       await saveInboundMessage({
         text: messageText,
         linkedinMessageId: incomingMessageId,

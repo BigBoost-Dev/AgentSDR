@@ -1,8 +1,9 @@
-import { count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import { requirePageOrgContext } from "@/lib/auth/context";
 import { inOrg, runInOrganization } from "@/lib/tenancy/scope";
 import { db } from "@/lib/db";
 import { campaigns, connections as connectionsTable, leads, linkedInAccounts } from "@/lib/linkedin/schema";
+import { keptConnectionSql } from "@/lib/linkedin/outreachContact.server";
 import { RiUserAddLine } from "@remixicon/react";
 import * as Badge from "@/components/alignui/badge";
 import * as Table from "@/components/alignui/table";
@@ -35,7 +36,10 @@ export default async function ConnectionsPage({ searchParams }: Props) {
   const ctx = await requirePageOrgContext();
   return runInOrganization(ctx.organizationId, async () => {
     const { page: pageParam } = await searchParams;
-    const [{ totalCount }] = await db.select({ totalCount: count() }).from(connectionsTable).where(inOrg(connectionsTable));
+    // Only connections the app keeps: campaign leads and outreach contacts, never the
+    // connected account's personal contacts (src/lib/linkedin/outreachContact.ts).
+    const kept = and(inOrg(connectionsTable), keptConnectionSql());
+    const [{ totalCount }] = await db.select({ totalCount: count() }).from(connectionsTable).where(kept);
     const page = clampPage(parsePageParam(pageParam), totalCount);
     const { skip, take } = pageSlice(page);
 
@@ -58,7 +62,7 @@ export default async function ConnectionsPage({ searchParams }: Props) {
       .leftJoin(leads, eq(connectionsTable.leadId, leads.id))
       .leftJoin(campaigns, eq(leads.campaignId, campaigns.id))
       .leftJoin(linkedInAccounts, eq(connectionsTable.linkedinAccountId, linkedInAccounts.id))
-      .where(inOrg(connectionsTable))
+      .where(kept)
       .orderBy(desc(connectionsTable.connectedAt))
       .limit(take)
       .offset(skip);
@@ -157,7 +161,7 @@ export default async function ConnectionsPage({ searchParams }: Props) {
                                 )}
                               </div>
                             ) : (
-                              <span className="text-paragraph-sm text-text-soft-400">Not from a campaign</span>
+                              <span className="text-paragraph-sm text-text-soft-400">In another campaign</span>
                             )}
                           </Table.Cell>
 

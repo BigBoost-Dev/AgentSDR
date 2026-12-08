@@ -15,6 +15,7 @@ import {
   sendFromLinkedinInbox,
 } from "@/lib/linkedin/messages/sendFromInbox";
 import { connections, leads, messages } from "@/lib/linkedin/schema";
+import { keptConnectionSql } from "@/lib/linkedin/outreachContact.server";
 import { sendMessage } from "@/services/unipile.service";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 
@@ -26,9 +27,11 @@ export async function POST(request: NextRequest) {
       const message = await sendFromLinkedinInbox(
         { ...body, idempotencyKey },
         {
+          // Only a conversation the app keeps can be written to from here
+          // (src/lib/linkedin/outreachContact.ts); a personal chat is "not found".
           findConnection: async (connectionId) => {
             const [connection] = await db.select().from(connections)
-              .where(and(inOrg(connections), eq(connections.id, connectionId))).limit(1);
+              .where(and(inOrg(connections), eq(connections.id, connectionId), keptConnectionSql())).limit(1);
             return connection ?? null;
           },
           findNativePersonId: async (connection) => {

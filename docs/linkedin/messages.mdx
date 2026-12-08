@@ -12,7 +12,8 @@ AgentSDR does not poll LinkedIn. Unipile sends an event to AgentSDR for each new
 
 - **An invitation is accepted.** The person appears under **Connections**, and the campaign's acceptance message is sent.
 - **Someone replies.** The message is saved to their conversation. If they are a campaign lead, the lead becomes **Replied** and the automated sequence stops for them, so no more follow-ups go out.
-- **Someone you did not invite writes to you.** The message appears in Messages, but nothing is created in the CRM. Only people you enrolled in outreach create CRM work.
+- **Someone in another of your campaigns writes to you.** A lead of another LinkedIn campaign or sender, or a person in one of your email, WhatsApp or calling campaigns (matched by their LinkedIn URL), is an outreach contact: the message appears in Messages, but nothing is created in the CRM. Only a lead of the account they wrote to creates CRM work.
+- **Anyone else writes to you, or accepts an old invitation.** It is the account owner's own business. AgentSDR stores nothing of it: no conversation, no message, and its webhook log keeps only that a delivery arrived. It never appears in Messages or under Connections.
 
 ## Read conversations
 
@@ -22,8 +23,7 @@ The page title is **Messages**: "LinkedIn conversations from your campaigns, and
 | --- | --- |
 | **Replied** | Leads who replied. This is the default. |
 | **Needs reply** | Conversations where the latest message is from the prospect. |
-| **All** | Every campaign lead. |
-| **Connections only** | Connections with no campaign lead. Under **Show**. |
+| **All** | Every outreach conversation: campaign leads, and outreach contacts from your other campaigns. |
 | Lead statuses | Filter by status (Pending, Invited, Accepted, Follow-up 1 to 3, Completed, Replied, Failed). |
 
 Search by name, or use filters for **Campaign**, **Sender**, **Last activity** (**All time**, **Last 7 days**, **Last 30 days**, **Last 90 days**) and **CRM category**. The category filter applies when the list shows **Replied** or **Needs reply**.
@@ -52,7 +52,9 @@ For campaign leads, the reply is also passed to the AI CRM, where it is classifi
 
 ## Connections
 
-**Developers → Connections** is titled "Connections". It lists people who accepted your invitations, newest first, with the columns **Connection**, **Campaign**, **Account** and **Connected**. Each connection is matched to its lead, campaign and sending account. A connection made outside a campaign shows "Not from a campaign". The page is empty until someone accepts.
+**Developers → Connections** is titled "Connections". It lists people who accepted your invitations, newest first, with the columns **Connection**, **Campaign**, **Account** and **Connected**. Each connection is matched to its lead, campaign and sending account. An outreach contact from another of your campaigns shows "In another campaign". Personal connections of the account are not listed. The page is empty until someone accepts.
+
+Chats stored before AgentSDR kept only outreach conversations are hidden everywhere. To delete them, an operator runs `scripts/delete-non-outreach-linkedin-chats.ts` (a dry run that prints counts, then `--apply`).
 
 ## Related
 

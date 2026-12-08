@@ -1,22 +1,24 @@
-import { and, count, desc, eq, exists, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, exists, gte, ilike, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { crmConversations, crmRecords } from "@/lib/crm/schema";
 import { companies, people } from "@/lib/leads/schema";
 import { personProfile } from "@/lib/leads/variables";
-import { campaigns, connections, leads, linkedInAccounts, messages } from "@/lib/linkedin/schema";
+import { campaigns, connections, leadStatusEnum, leads, linkedInAccounts, messages } from "@/lib/linkedin/schema";
 import { clampPage, pageSlice } from "@/lib/linkedin/pagination";
+import { keptConnectionSql } from "@/lib/linkedin/outreachContact.server";
 import {
-  CONNECTIONS_ONLY_FILTER,
   UNREPLIED_FILTER,
   connectionPageSize,
-  isAllLeadsFilter,
   mapConnectionToItem,
   type ConnectionListFilters,
   type ConnectionRow,
 } from "./connectionList";
 import { loadInboxCrmSummaries } from "./crmContext.server";
 import type { LeadStatus } from "@/lib/linkedin/schema";
+
+const isLeadStatus = (value: string): value is LeadStatus =>
+  (leadStatusEnum.enumValues as readonly string[]).includes(value);
 
 /**
  * Server-only readers for the messages list. Kept apart from ./connectionList
@@ -33,7 +35,10 @@ const connectionAccount = sql`"connAccount"`;
 const leadAccount = sql`"leadAccount"`;
 
 export const buildConnectionListWhere = (filters: ConnectionListFilters): SQL | undefined => {
-  const conditions: SQL[] = [inOrg(connections)];
+  // Every tab shows only conversations the app keeps: with a lead, or with an
+  // outreach contact (src/lib/linkedin/outreachContact.ts). Personal chats of
+  // the connected account, including any stored before that rule, never show.
+  const conditions: SQL[] = [inOrg(connections), keptConnectionSql()];
 
   // Personal campaigns are private outreach — their leads never surface in the Messages tab.
   // `isNot` in Prisma is also satisfied when the relation itself is absent, so a lead with
@@ -97,25 +102,16 @@ export const buildConnectionListWhere = (filters: ConnectionListFilters): SQL | 
       ) latest
       WHERE latest."type" = 'RECEIVED'
     )`);
-  } else if (filters.status === CONNECTIONS_ONLY_FILTER) {
-    conditions.push(isNull(connections.leadId));
-  } else if (filters.status && !isAllLeadsFilter(filters.status)) {
-    conditions.push(
-      exists(
-        db
-          .select({ one: leads.id })
-          .from(leads)
-          .where(
-            and(
-              eq(leads.id, connections.leadId),
-              eq(leads.status, filters.status as LeadStatus)
-            )
-          )
-      )
-    );
-  } else {
-    conditions.push(isNotNull(connections.leadId));
+  } else if (filters.status && isLeadStatus(filters.status)) {
+    // Plain SQL rather than a db.select() sub-query, so building the filter
+    // never opens the database client (the tabs are unit-tested without one).
+    conditions.push(sql`EXISTS (
+      SELECT 1 FROM ${leads} status_lead
+      WHERE status_lead.id = ${connections.leadId} AND status_lead.status = ${filters.status}
+    )`);
   }
+  // "All", and any other value (an old "Connections only" link included): every
+  // kept conversation, so an outreach contact without a lead here is listed too.
 
   if (filters.periodDays) {
     const cutoff = new Date(Date.now() - filters.periodDays * 86_400_000);

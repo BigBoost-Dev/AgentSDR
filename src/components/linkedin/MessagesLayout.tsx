@@ -64,7 +64,6 @@ import { cn } from "@/utils/cn";
 import type { ConnectionItem } from "@/lib/linkedin/messages/connectionList";
 import {
   ALL_LEADS_FILTER,
-  CONNECTIONS_ONLY_FILTER,
   DEFAULT_MESSAGES_STATUS_FILTER,
   UNREPLIED_FILTER,
 } from "@/lib/linkedin/messages/connectionList";
@@ -149,7 +148,6 @@ const TIME_PERIODS = [
 const MESSAGE_SCOPE_OPTIONS = [
   { value: ALL_LEADS_FILTER, label: "All conversations" },
   { value: UNREPLIED_FILTER, label: "Needs reply", hint: "Latest message is from the prospect" },
-  { value: CONNECTIONS_ONLY_FILTER, label: "Connections only" },
 ];
 const MESSAGE_STATUS_OPTIONS = ALL_STATUSES.map((s) => ({ value: s, label: STATUS_LABEL[s] }));
 
@@ -697,10 +695,9 @@ export function MessagesLayout({
       tabs={[
         scopeTab(DEFAULT_MESSAGES_STATUS_FILTER, "Replied", "Leads who replied"),
         scopeTab(UNREPLIED_FILTER, "Needs reply", "Latest message is from the prospect"),
-        scopeTab(ALL_LEADS_FILTER, "All", "Every campaign lead"),
+        scopeTab(ALL_LEADS_FILTER, "All", "Every outreach conversation"),
       ]}
       moreGroups={[
-        { label: "Show", tabs: [scopeTab(CONNECTIONS_ONLY_FILTER, "Connections only", "Connections with no campaign lead")] },
         {
           label: "Lead status",
           tabs: MESSAGE_STATUS_OPTIONS.filter((o) => o.value !== DEFAULT_MESSAGES_STATUS_FILTER).map((o) => scopeTab(o.value, o.label)),

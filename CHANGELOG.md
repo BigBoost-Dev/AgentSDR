@@ -56,6 +56,20 @@ Each release lists the database migrations it needs; see
 
 ### Fixed
 
+- **LinkedIn keeps only outreach conversations, 2026-12-08.** Unipile sends
+  every chat of a connected account, and AgentSDR stored and listed the
+  owner's personal conversations too ("Needs reply", "Connections only",
+  Connections, thread by id). Now a message or an accepted invitation from
+  someone who is not an outreach contact (no lead with that provider id, and
+  no Person with that LinkedIn URL in any LinkedIn, email, WhatsApp or calling
+  campaign) writes no Connection or Message row, makes no Unipile chat lookup,
+  and its webhook ledger row keeps only the delivery's own fields. Every
+  Messages tab, the thread and send routes and the Connections page apply the
+  same rule (`src/lib/linkedin/outreachContact.ts`), so chats stored before it
+  are hidden; `scripts/delete-non-outreach-linkedin-chats.ts` deletes them
+  (dry run first). The "Connections only" tab is gone. A lead's reply takes
+  the same path as before, so it still stops every sequence for the person.
+  See `docs/linkedin/messages.mdx`.
 - **A reply from a lead who finished the sequence now marks the LinkedIn lead
   Replied.** CRM reply ingest left `COMPLETED` leads out of the statuses it
   moves to `REPLIED`.

@@ -9,10 +9,13 @@ import { isMigrationControlPaused } from "@/lib/migration/controls";
 import { serializeError } from "@/lib/linkedin/serializeError";
 import { companies, people } from "@/lib/leads/schema";
 import { personProfile } from "@/lib/leads/variables";
+import { NOT_OUTREACH_CONTACT, newRelationPublicIdentifier } from "@/lib/linkedin/outreachContact";
+import { isOutreachContact } from "@/lib/linkedin/outreachContact.server";
 import {
   beginWebhookDelivery,
   failWebhookEvent,
   finishWebhookEvent,
+  finishWebhookEventWithoutContent,
   internalWebhookReplayId,
 } from "@/lib/linkedin/webhooks/inbox";
 import { currentOrganizationId, inOrg, maybeCurrentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
@@ -209,7 +212,23 @@ async function handle(req: NextRequest, body: WebhookBody) {
     if (lead) {
       log.info(`Lead found in DB: ${lead.linkedinUrl} (status: ${lead.status})`);
     } else {
-      log.warn(`No lead found for providerId=${senderProviderId} — connection will be recorded without lead`);
+      log.info(`No lead found for providerId=${senderProviderId}`);
+    }
+
+    // Only outreach contacts are recorded (src/lib/linkedin/outreachContact.ts).
+    // A personal accept writes no Connection, makes no Unipile chat lookup, and
+    // the ledger keeps nothing of the person.
+    const publicIdentifier = newRelationPublicIdentifier(body);
+    if (!lead) {
+      if (!(await isOutreachContact({ providerId: senderProviderId, publicIdentifier }))) {
+        await finishWebhookEventWithoutContent(
+          webhookEvent.id,
+          body,
+          `Accepted invitation from someone who is ${NOT_OUTREACH_CONTACT} — not recorded`,
+        );
+        return response;
+      }
+      log.info(`Outreach contact without a lead on this account — connection will be recorded without lead`);
     }
 
     log.info(`Looking up chatId via Unipile for sender ${senderProviderId}`);
@@ -228,7 +247,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
         name: lead?.name ?? senderName,
         headline: lead?.headline ?? null,
         profilePictureUrl: lead?.profilePictureUrl ?? profilePictureUrl,
-        linkedinUrl: lead?.linkedinUrl ?? linkedinUrl,
+        linkedinUrl: lead?.linkedinUrl ?? publicIdentifier ?? linkedinUrl,
         chatId: chatId ?? null,
         leadId: lead?.id ?? null,
         linkedinAccountId: account.id,
@@ -244,7 +263,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
           ...(chatId ? { chatId } : {}),
           name: lead?.name ?? senderName ?? undefined,
           profilePictureUrl: lead?.profilePictureUrl ?? profilePictureUrl ?? undefined,
-          linkedinUrl: lead?.linkedinUrl ?? linkedinUrl ?? undefined,
+          linkedinUrl: lead?.linkedinUrl ?? publicIdentifier ?? linkedinUrl ?? undefined,
           ...(lead && { leadId: lead.id, headline: lead.headline ?? undefined }),
           updatedAt: new Date(),
         },

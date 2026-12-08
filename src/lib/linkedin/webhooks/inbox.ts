@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { webhookEvents, type WebhookEvent } from "@/lib/linkedin/schema";
+import { redactedWebhookBody } from "@/lib/linkedin/outreachContact";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 
 export const WEBHOOK_PROCESSING_LEASE_MS = 5 * 60 * 1000;
@@ -115,6 +116,41 @@ export async function finishWebhookEvent(
       nextAttemptAt: null,
       processedAt: status === "ok" || status === "skipped" ? now : null,
     })
+    .where(and(inOrg(webhookEvents), eq(webhookEvents.id, eventId)));
+}
+
+/**
+ * The columns a delivery whose conversation is not kept (see
+ * outreachContact.ts) ends with: the row stays, so its dedupe key still
+ * recognises a Unipile retry, but its body is cut down to the delivery's own
+ * fields, the person and message columns are cleared, the processing log is
+ * the one line `reason`, and it is finished as skipped, so a replay never
+ * runs it again and the daily job prunes it.
+ */
+export function withoutContentFields(body: unknown, reason: string, now = new Date()) {
+  return {
+    rawBody: redactedWebhookBody(body),
+    senderId: null,
+    chatId: null,
+    messageText: null,
+    connectionId: null,
+    processingLog: [{ level: "info", message: reason, time: now.toISOString() }],
+    processingStatus: "skipped",
+    processingStartedAt: null,
+    nextAttemptAt: null,
+    processedAt: now,
+  };
+}
+
+/** Finishes a delivery whose conversation is not kept: see withoutContentFields. */
+export async function finishWebhookEventWithoutContent(
+  eventId: string,
+  body: unknown,
+  reason: string,
+): Promise<void> {
+  await db
+    .update(webhookEvents)
+    .set(withoutContentFields(body, reason))
     .where(and(inOrg(webhookEvents), eq(webhookEvents.id, eventId)));
 }
 
