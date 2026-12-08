@@ -153,7 +153,13 @@ export async function saveResolvedProfile(
         ...(profile.location ? { location: profile.location } : {}),
       },
       source: `enrichment:linkedin-profile:${lead.id}`,
-    }, { replaceNames: Boolean(resolvedFullName), keepTitleAndCompanyName: true });
+    }, {
+      replaceNames: Boolean(resolvedFullName),
+      keepTitleAndCompanyName: true,
+      // A Person still holding the handle we searched with takes the handle
+      // LinkedIn returns now (the member changed it) instead of failing.
+      lookedUpLinkedinSlug: publicSlugFromSourceIdentifier(lead.sourceLinkedinIdentifier),
+    });
 
     const [duplicate] = lead.campaignId
       ? await tx

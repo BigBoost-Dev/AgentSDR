@@ -25,6 +25,13 @@ export type LeadMutationContext = {
    * this unset, since an import is the operator's own data.
    */
   keepTitleAndCompanyName?: boolean;
+  /**
+   * The LinkedIn handle the enrichment searched with (the LinkedIn lookup). A
+   * Person still holding exactly that handle is the same member under an old
+   * handle: LinkedIn redirects a changed handle, so the handle the lookup
+   * returns replaces it instead of failing as a different profile.
+   */
+  lookedUpLinkedinSlug?: string | null;
 };
 
 export type CanonicalPersonInput = {
@@ -68,6 +75,23 @@ export function assertCompatiblePersonIdentities(
   if (existing.linkedinUrl && incoming.linkedinUrl && existing.linkedinUrl !== incoming.linkedinUrl) {
     throw new Error("This email address already belongs to a person with a different LinkedIn profile");
   }
+}
+
+/**
+ * The identity to check a looked-up profile against. A Person whose stored
+ * LinkedIn handle is the one the lookup searched with makes no claim against
+ * the handle LinkedIn returns for that member now (a changed handle
+ * redirects), so that stored handle is set aside. Any other handle, and the
+ * email check, are untouched.
+ */
+export function identityBeforeLookup(
+  person: { email: string | null; linkedinUrl: string | null },
+  lookedUpSlug: string | null | undefined,
+): { email: string | null; linkedinUrl: string | null } {
+  const lookedUp = normalizeLinkedinSlug(lookedUpSlug);
+  return lookedUp && normalizeLinkedinSlug(person.linkedinUrl) === lookedUp
+    ? { email: person.email, linkedinUrl: null }
+    : person;
 }
 
 export function resolvePersonNames(
@@ -228,7 +252,7 @@ export async function upsertPerson(tx: LeadExecutor, input: CanonicalPersonInput
   // both above still lets us detect and reject an unsafe cross-person merge.
   const existing = (email ? matches.find((row) => row.email?.toLowerCase() === email) : undefined)
     ?? (linkedinUrl ? matches.find((row) => row.linkedinUrl === linkedinUrl) : undefined);
-  if (existing) assertCompatiblePersonIdentities(existing, { email, linkedinUrl });
+  if (existing) assertCompatiblePersonIdentities(identityBeforeLookup(existing, context?.lookedUpLinkedinSlug), { email, linkedinUrl });
   const names = resolvePersonNames(input, existing, { replaceExisting: context?.replaceNames });
   const next = {
     email,
@@ -331,12 +355,12 @@ export async function enrichPersonById(tx: LeadExecutor, personId: string, input
     const ids = new Set(otherMatches.map((row) => row.id));
     if (ids.size > 1) throw new Error("The discovered email and LinkedIn profile belong to different people; merge them before continuing");
     if (otherMatches[0]) {
-      assertCompatiblePersonIdentities(otherMatches[0], { email, linkedinUrl });
+      assertCompatiblePersonIdentities(identityBeforeLookup(otherMatches[0], context?.lookedUpLinkedinSlug), { email, linkedinUrl });
       return upsertPerson(tx, { ...input, email, linkedinUrl }, context);
     }
   }
 
-  assertCompatiblePersonIdentities(existing, { email, linkedinUrl });
+  assertCompatiblePersonIdentities(identityBeforeLookup(existing, context?.lookedUpLinkedinSlug), { email, linkedinUrl });
   const company = input.company
     ? await upsertCompany(tx, {
         ...input.company,

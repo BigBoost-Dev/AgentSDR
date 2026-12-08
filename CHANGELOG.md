@@ -74,6 +74,13 @@ Each release lists the database migrations it needs; see
   matched by the company's name or domain
   (`src/lib/linkedin/profileEmployment.ts`). The LinkedIn headline is no
   longer used as a job title.
+- **A LinkedIn lead whose handle changed after the import no longer fails the
+  profile lookup, 2026-12-08.** LinkedIn redirects an old handle, so the
+  lookup got the member's new handle back and refused it as "a different
+  LinkedIn profile" for the Person still holding the old one; the lead was
+  marked Failed after three tries. A Person whose stored handle is exactly
+  the one the lookup searched with now takes the new handle; any other
+  mismatch still fails (`identityBeforeLookup` in `src/lib/leads/records.ts`).
 
 - **AI assistants (MCP), 2026-11-13.** AgentSDR is an MCP server at
   `/api/mcp`. Connect Claude (web and desktop), Claude Code, Cursor or any

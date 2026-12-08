@@ -7,8 +7,9 @@
  *
  * Runs the real `saveResolvedProfile` (the lookup's write: enrichPersonById, upsertCompany and the
  * Lead update) with profiles shaped like the ones seen on 3-8 Dec 2026, where a side role sits
- * above the job at the lead's company as a current job. Unipile is never called. Prints PASS or
- * FAIL per check and exits non-zero when any fails.
+ * above the job at the lead's company as a current job, and with a LinkedIn handle changed since
+ * the import (the lookup that failed on 4 Dec). Unipile is never called. Prints PASS or FAIL per
+ * check and exits non-zero when any fails.
  *
  * It refuses to run unless E2E_ALLOW=1 is set AND DATABASE_URL points at localhost: it writes
  * fixture data and must never touch a production database.
@@ -59,43 +60,59 @@ async function newCompany(domain: string, name: string | null) {
   return row;
 }
 
-async function newLead(label: string, person: { email: string; title?: string | null; companyId?: string | null; raw?: Record<string, unknown> }) {
-  const slug = `${label}-${token}`;
-  const [personRow] = await db.insert(people).values({
+type PersonFixture = {
+  email: string | null;
+  /** The stored LinkedIn handle; defaults to `<label>-<token>`, null for a provisional Person. */
+  linkedinUrl?: string | null;
+  title?: string | null;
+  companyId?: string | null;
+  raw?: Record<string, unknown>;
+};
+
+async function newPerson(label: string, person: PersonFixture) {
+  const [row] = await db.insert(people).values({
     organizationId: currentOrganizationId(),
     email: person.email,
-    linkedinUrl: slug,
+    linkedinUrl: person.linkedinUrl === undefined ? `${label}-${token}` : person.linkedinUrl,
     fullName: `${label} fixture`,
     title: person.title ?? null,
     companyId: person.companyId ?? null,
     raw: person.raw ?? {},
     source: "linkedin-lookup-e2e",
   }).returning();
-  assert(personRow);
+  assert(row);
+  return row;
+}
+
+/** A Person and a campaign Lead waiting for the lookup, which searches with `sourceSlug` (default `<label>-<token>`). */
+async function newLead(label: string, person: PersonFixture, sourceSlug = `${label}-${token}`) {
+  const personRow = await newPerson(label, person);
   const [leadRow] = await db.insert(leads).values({
     organizationId: currentOrganizationId(),
     personId: personRow.id,
-    sourceLinkedinIdentifier: slug,
+    sourceLinkedinIdentifier: sourceSlug,
     status: "PENDING",
     updatedAt: new Date(),
   }).returning();
   assert(leadRow);
-  return { slug, personId: personRow.id, leadId: leadRow.id };
+  return { slug: sourceSlug, personId: personRow.id, leadId: leadRow.id };
 }
 
-function profile(slug: string, jobs: { position: string; company: string; current: boolean }[]) {
+/** A Unipile profile as the lookup receives it; `slug` is the handle LinkedIn returns. */
+function profile(slug: string, jobs: { position: string; company: string; current: boolean }[], email?: string) {
   return mapLinkedinProfile({
     provider_id: `ACoA-${slug}`,
     public_identifier: slug,
     first_name: "Pat",
     last_name: "Lee",
     headline: "Lender, author, farmer",
+    ...(email ? { contact_info: { emails: [email] } } : {}),
     work_experience: jobs.map((job) => ({ ...job, start: null, end: job.current ? null : "2015" })),
   });
 }
 
 /** Runs the lookup's write for one lead, from the same joined row resolveProfiles selects. */
-async function resolve(leadId: string, slug: string, jobs: Parameters<typeof profile>[1]) {
+async function resolve(leadId: string, returnedSlug: string, jobs: Parameters<typeof profile>[1], email?: string) {
   const [row] = await db
     .select({ lead: leads, person: people, company: companies })
     .from(leads)
@@ -104,7 +121,19 @@ async function resolve(leadId: string, slug: string, jobs: Parameters<typeof pro
     .where(eq(leads.id, leadId))
     .limit(1);
   assert(row, "pending lead exists");
-  await saveResolvedProfile({ ...row.lead, person: row.person, company: row.company }, profile(slug, jobs), slug);
+  await saveResolvedProfile({ ...row.lead, person: row.person, company: row.company }, profile(returnedSlug, jobs, email), returnedSlug);
+}
+
+async function personRow(id: string) {
+  const [row] = await db.select().from(people).where(eq(people.id, id)).limit(1);
+  assert(row, "person exists");
+  return row;
+}
+
+async function leadRow(id: string) {
+  const [row] = await db.select().from(leads).where(eq(leads.id, id)).limit(1);
+  assert(row, "lead exists");
+  return row;
 }
 
 /** What the templates render for the person now. */
@@ -193,6 +222,44 @@ async function main() {
     assert.equal(now.person.title, null);
     assert.equal(now.person.companyId, null);
     assert.equal(now.person.raw?.company, undefined);
+  });
+
+  // A LinkedIn handle changed since the import (failed on 4 Dec): the lookup searches with the old
+  // handle, LinkedIn redirects it, and Unipile returns the new one.
+  const riverbank = [{ position: "Owner", company: "Riverbank Funding", current: true }];
+  const renamed = await newLead("riley", { email: `riley-${token}@riverbankfunding.example`, title: "Owner", linkedinUrl: `riley-old-${token}` }, `riley-old-${token}`);
+  const jordan = await newPerson("jordan", { email: `jordan-${token}@riverbankfunding.example`, title: "CFO", linkedinUrl: `jordan-old-${token}` });
+  const provisional = await newLead("provisional", { email: null, linkedinUrl: null }, `jordan-old-${token}`);
+  const mismatch = await newLead("casey", { email: `casey-${token}@riverbankfunding.example`, linkedinUrl: `casey-stored-${token}` }, `casey-imported-${token}`);
+
+  await check("a changed LinkedIn handle replaces the old one on the lead's own person, and the lead resolves", async () => {
+    await resolve(renamed.leadId, `riley-new-${token}`, riverbank);
+    const person = await personRow(renamed.personId);
+    assert.equal(person.linkedinUrl, `riley-new-${token}`);
+    assert.equal(person.email, `riley-${token}@riverbankfunding.example`);
+    const lead = await leadRow(renamed.leadId);
+    assert.equal(lead.personId, renamed.personId);
+    assert.equal(lead.linkedinUrl, `riley-new-${token}`);
+    assert.equal(lead.sourceLinkedinIdentifier, null);
+  });
+
+  await check("a changed handle on another person found by the profile's email is replaced there, and the lead moves to that person", async () => {
+    await resolve(provisional.leadId, `jordan-new-${token}`, [{ position: "Chief Financial Officer", company: "Riverbank Funding", current: true }], `jordan-${token}@riverbankfunding.example`);
+    const person = await personRow(jordan.id);
+    assert.equal(person.linkedinUrl, `jordan-new-${token}`);
+    assert.equal(person.email, `jordan-${token}@riverbankfunding.example`);
+    assert.equal(person.title, "CFO");
+    const lead = await leadRow(provisional.leadId);
+    assert.equal(lead.personId, jordan.id);
+    assert.equal(lead.sourceLinkedinIdentifier, null);
+  });
+
+  await check("a person holding a handle other than the one searched with still fails, and nothing is written", async () => {
+    await assert.rejects(resolve(mismatch.leadId, `casey-imported-${token}`, riverbank), /different LinkedIn profile/);
+    assert.equal((await personRow(mismatch.personId)).linkedinUrl, `casey-stored-${token}`);
+    const lead = await leadRow(mismatch.leadId);
+    assert.equal(lead.sourceLinkedinIdentifier, `casey-imported-${token}`);
+    assert.equal(lead.providerId, null);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

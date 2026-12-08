@@ -2,6 +2,7 @@
 
 - Track: Sales Automation, lender outbound (vault `Sales-Automation`)
 - Status: built and committed on the branch, tested on a copy on the VPS; not pushed or deployed (both need VJ's OK)
+- Changed LinkedIn handle (AR Capital) added to this fix: VJ, 8 Dec 2026 ("Yes, fix it here")
 - Branch: `fix/linkedin-lookup-keeps-company` (worktree `../agentsdr-wt/fix-linkedin-lookup-keeps-company`), cut from `feat/lender-flow` at dad3892, the commit live on the VPS. PR: -
 
 ## Problem
@@ -41,14 +42,21 @@ Every channel renders `{{companyName}}`, `{{company}}`, `{{title}}` and `{{jobTi
 ## Rollback
 Revert the commit and redeploy. No migration and no data change.
 
-## The two lookups that failed on 4 Dec (noted, not fixed here)
-- AR Capital, "This email address already belongs to a person with a different LinkedIn profile": the contact changed their LinkedIn handle. The Person carries the old handle from the import; Unipile follows LinkedIn's redirect and returns the new one; `enrichPersonById` then finds the Person's own old handle different from the new one and `assertCompatiblePersonIdentities` throws, so the lead is retried three times and marked FAILED. Proposed fix (identity logic, worth its own reviewed change): in the lookup, when the slug searched with is the Person's own stored LinkedIn URL and Unipile returns a different canonical slug, treat it as the same person changing their handle and replace the URL. Unblocking this one lead now means setting the Person's LinkedIn URL to the new handle and requeueing the lead, a production data change that needs VJ's OK.
+## Also fixed: a changed LinkedIn handle (AR Capital, failed 4 Dec)
+- What happened: "This email address already belongs to a person with a different LinkedIn profile". The contact changed their LinkedIn handle after the list was pulled. The Person carries the old handle from the import, the lookup searches with that same old handle, LinkedIn redirects it and Unipile returns the new one. `enrichPersonById` then compares the Person's stored old handle with the new one and `assertCompatiblePersonIdentities` throws, so the lead is retried three times and marked FAILED (email carries on; LinkedIn never starts).
+- The rule: a Person whose stored LinkedIn handle is exactly the one the lookup searched with is the same member under an old handle, so the handle Unipile returns replaces it. Every other mismatch still fails as before: a Person holding any other handle, a different email address, or a new handle that already belongs to another Person ("merge them before continuing"). Sales Navigator, Recruiter and member-id lookups carry no public handle to compare, so they never take this path.
+- Design: new optional `LeadMutationContext.lookedUpLinkedinSlug`; `enrichPersonById` (both of its identity checks) and `upsertPerson` (the Person the lookup merges into) set aside a stored handle equal to it before `assertCompatiblePersonIdentities`, then write the new one as before. `saveResolvedProfile` passes `publicSlugFromSourceIdentifier(lead.sourceLinkedinIdentifier)`. Nothing else sets it.
+- Tests: end to end on the disposable Postgres: a changed handle on the lead's own Person is replaced and the lead resolves; a changed handle on another Person found by the profile's email is replaced there and the lead moves to that Person; a Person holding a handle other than the one searched with still fails with the same error. A mutation run without `lookedUpLinkedinSlug` must fail the first two.
+- After a deploy, AR Capital's lead is still FAILED in the database: it resolves only once it is requeued (status back to PENDING, retry count reset), a production data change that needs VJ's OK.
+
+## Not fixed: an emoji in the profile link (FundThrough, failed 4 Dec)
 - FundThrough, HTTP 422: the profile slug contains an emoji. `linkedinLookupIdentifier` decodes the slug and the Unipile SDK puts it into the request path as is (`users/<identifier>`); Unipile answers 422. Not fixable without a live lookup to test against (each one is a profile view on Arjun's account). Workaround: look the member up by their LinkedIn member id (ACoA...) instead of the vanity slug. The contact is LinkedIn only (Canada), so until then they get no outreach at all.
 
 ## Results (8 Dec 2026, on a copy of the branch on the VPS, `/root/agentsdr-lookup-fix`, never the live app)
 - `bun test` with the new tests on the unchanged code: 1,382 pass, 3 fail, the 3 being the new and changed tests (the mapping had no `currentPositions`, the module did not exist yet). With the fix: 1,400 pass, 0 fail (1,383 existing tests plus 17 new). Both runs end with the suite's known environment error ("Invalid URL" from Better Auth, or Next's AsyncLocalStorage), so the exit code is 1 on both.
 - `tsc --noEmit`: exit 0 (a first full check needs a 4 GB heap; 2.5 GB ran out of memory). `eslint`: exit 0.
 - End to end on a throwaway Postgres: 7 of 7 pass. Mutation runs on the same script: the code before the fix (first current job, no guard) gives 1 pass, 6 fail; the new pick without `keepTitleAndCompanyName` gives 5 pass, 2 fail (a lead with no company record, linked through its work email, renamed the company another lead had named).
+- Changed handle, same copy: the new tests on the code without it fail (the unit file cannot find `identityBeforeLookup`; end to end 8 pass, 2 fail with exactly the 4 Dec error, "This email address already belongs to a person with a different LinkedIn profile"). With it: `bun test` 1,405 pass, 0 fail (1,400 plus 5; the same one "Invalid URL" environment error), `tsc --noEmit` exit 0, `eslint` exit 0, end to end 10 of 10. Mutation runs: without `lookedUpLinkedinSlug` 8 pass, 2 fail (exactly the two handle cases); without `keepTitleAndCompanyName` 7 pass, 3 fail (the shared company renamed, and the title of a Person the lookup merges into replaced); the code before the whole fix 3 pass, 7 fail.
 
 ## Follow-ups (not in this fix)
 - The lookup still replaces first and last names from LinkedIn (`replaceNames`), on purpose, to replace placeholder names. A LinkedIn name carrying letters after it (", CFA") or an emoji would flow into `{{firstName}}` the same way. Not seen in this batch (to verify).
