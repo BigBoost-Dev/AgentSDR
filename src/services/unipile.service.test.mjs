@@ -26,12 +26,29 @@ describe("Unipile LinkedIn profile mapping", () => {
       firstName: "Pat",
       lastName: "Lee",
       headline: "Generic headline",
-      currentTitle: "VP Sales",
-      currentCompanyName: "Acme",
+      currentPositions: [{ company: "Acme", title: "VP Sales" }],
       location: "Singapore",
       profilePictureUrl: "https://example.com/pat.jpg",
       leadData: raw,
     });
+  });
+
+  test("lists every current job in profile order instead of picking the first one", () => {
+    const profile = mapLinkedinProfile({
+      provider_id: "provider-789",
+      public_identifier: "pat-lee",
+      work_experience: [
+        { position: "Board Member", company: "Sunrise Farms", current: true },
+        { position: "Chief Executive Officer", company: "Northwind Capital", current: true },
+        { position: "Analyst", company: "Old Bank", current: false },
+      ],
+    });
+    expect(profile.currentPositions).toEqual([
+      { company: "Sunrise Farms", title: "Board Member" },
+      { company: "Northwind Capital", title: "Chief Executive Officer" },
+    ]);
+    expect(profile).not.toHaveProperty("currentTitle");
+    expect(profile).not.toHaveProperty("currentCompanyName");
   });
 
   test("requires the provider id needed by LinkedIn sending", () => {

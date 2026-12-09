@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assertCompatiblePersonIdentities, mergePersonRaw, resolvePersonNames } from "./records.ts";
+import { assertCompatiblePersonIdentities, identityBeforeLookup, mergePersonRaw, resolvePersonNames } from "./records.ts";
 
 describe("canonical person name mapping", () => {
   test("splits a mapped full name into reusable typed name fields", () => {
@@ -66,6 +66,40 @@ describe("canonical person identity safety", () => {
       { email: "pat@example.com", linkedinUrl: "pat-lee" },
       { email: "other@example.com", linkedinUrl: "pat-lee" },
     )).toThrow("different email address");
+  });
+});
+
+describe("a LinkedIn handle changed since the import", () => {
+  test("the handle the lookup searched with gives way to the one LinkedIn returns", () => {
+    expect(() => assertCompatiblePersonIdentities(
+      identityBeforeLookup({ email: "pat@example.com", linkedinUrl: "pat-old" }, "pat-old"),
+      { email: "pat@example.com", linkedinUrl: "pat-new" },
+    )).not.toThrow();
+  });
+
+  test("matches the searched handle however it was written", () => {
+    expect(identityBeforeLookup({ email: "pat@example.com", linkedinUrl: "pat-old" }, "https://www.linkedin.com/in/Pat-Old/"))
+      .toEqual({ email: "pat@example.com", linkedinUrl: null });
+  });
+
+  test("any other stored handle still conflicts", () => {
+    expect(() => assertCompatiblePersonIdentities(
+      identityBeforeLookup({ email: "pat@example.com", linkedinUrl: "pat-real" }, "pat-typo"),
+      { email: "pat@example.com", linkedinUrl: "pat-typo" },
+    )).toThrow("different LinkedIn profile");
+  });
+
+  test("the email check is unchanged", () => {
+    expect(() => assertCompatiblePersonIdentities(
+      identityBeforeLookup({ email: "pat@example.com", linkedinUrl: "pat-old" }, "pat-old"),
+      { email: "other@example.com", linkedinUrl: "pat-new" },
+    )).toThrow("different email address");
+  });
+
+  test("a lookup without a public handle (Sales Navigator, member id) changes nothing", () => {
+    const person = { email: "pat@example.com", linkedinUrl: "pat-old" };
+    expect(identityBeforeLookup(person, null)).toBe(person);
+    expect(identityBeforeLookup(person, undefined)).toBe(person);
   });
 });
 
