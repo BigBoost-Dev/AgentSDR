@@ -11,8 +11,8 @@ The **Messages** page is the LinkedIn inbox for your campaigns. It shows each co
 AgentSDR does not poll LinkedIn. Unipile sends an event to AgentSDR for each new message and each accepted invitation, and AgentSDR stores them. This is why the Unipile webhooks on [LinkedIn accounts](/linkedin/accounts) must show as registered. If they are not, nothing new arrives.
 
 - **An invitation is accepted.** The person appears under **Connections**, and the campaign's acceptance message is sent.
-- **Someone replies.** The message is saved to their conversation. If they are a campaign lead, the lead becomes **Replied** and the automated sequence stops for them, so no more follow-ups go out.
-- **Someone in another of your campaigns writes to you.** A lead of another LinkedIn campaign or sender, or a person in one of your email, WhatsApp or calling campaigns (matched by their LinkedIn URL), is an outreach contact: the message appears in Messages, but nothing is created in the CRM. Only a lead of the account they wrote to creates CRM work.
+- **Someone replies.** The message is saved to their conversation. If they are a campaign lead, the lead becomes **Replied** and the automated sequence stops for them, so no more follow-ups go out. This holds whatever the lead's status, including a lead not invited yet. A lead marked **Failed** or **Cancelled** keeps that status, but their reply is saved and still stops their other sequences. A reply with no text (an attachment or voice note) counts too. Your own invitation note showing up in the chat after an accept is not a reply.
+- **Someone in another of your campaigns writes to you.** A lead of another LinkedIn campaign or sender, or a person in one of your email, WhatsApp or calling campaigns (matched by their LinkedIn URL), is an outreach contact: the message appears in Messages and goes to the CRM like a lead's reply, so it stops all of that person's sequences. If AgentSDR cannot tell for sure whose message it is (the sender matches two different people in your campaigns, or their profile URL matches someone known under another LinkedIn account), it does not guess: the reply waits in the CRM's identity review, and choosing the person there stops their sequences.
 - **Anyone else writes to you, or accepts an old invitation.** It is the account owner's own business. AgentSDR stores nothing of it: no conversation, no message, and its webhook log keeps only that a delivery arrived. It never appears in Messages or under Connections.
 
 ## Read conversations
@@ -48,7 +48,7 @@ When a lead replies and the CRM drafts an answer, the draft appears above the bo
 
 ## Replies in the CRM
 
-For campaign leads, the reply is also passed to the AI CRM, where it is classified and appears in [Action required](/crm/action-required) next to email replies. A reply on any channel stops the same person's email and WhatsApp sequences too, so someone who answers on LinkedIn does not keep getting email follow-ups. The Messages list shows each conversation's CRM category once it has one.
+For campaign leads and outreach contacts from your other campaigns, the reply is also passed to the AI CRM, where it is classified and appears in [Action required](/crm/action-required) next to email replies. A reply on any channel stops the same person's email and WhatsApp sequences too, so someone who answers on LinkedIn does not keep getting email follow-ups. The Messages list shows each conversation's CRM category once it has one.
 
 ## Connections
 

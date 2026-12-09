@@ -28,6 +28,24 @@ type InboundMessageInput = {
   };
 };
 
+/**
+ * Is this text one of our own invitation notes, as stored when the invitation
+ * went out? After an accept, the note can arrive again as an inbound message:
+ * an echo, never a reply. This is the check for a sender with no lead on the
+ * account to compare against (say the lead was deleted while its invitation
+ * was pending; its note stays stored). Blank text is never a note.
+ */
+export const isStoredInvitationNote = async (text: string): Promise<boolean> => {
+  const note = text.trim();
+  if (!note) return false;
+  const [row] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(inOrg(messages), eq(messages.type, "INVITATION"), sql`btrim(${messages.text}, E' \\t\\r\\n') = ${note}`))
+    .limit(1);
+  return Boolean(row);
+};
+
 /** Persist an inbound webhook message; skip if linkedinMessageId already exists. */
 export const saveInboundMessage = async (input: InboundMessageInput): Promise<"saved" | "duplicate"> => {
   const linkedinMessageId = input.linkedinMessageId;

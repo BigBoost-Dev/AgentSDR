@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { campaigns, connections, leads, linkedInAccounts, webhookEvents } from "@/lib/linkedin/schema";
-import { isLateInvitationEcho, isLinkedinReplyStatus } from "@/lib/linkedin/replyStatus";
-import { saveInboundMessage } from "@/lib/linkedin/messages/inboundMessage";
+import { isLateInvitationEcho, linkedinInboundOutcome } from "@/lib/linkedin/replyStatus";
+import { isStoredInvitationNote, saveInboundMessage } from "@/lib/linkedin/messages/inboundMessage";
+import { quarantineAmbiguousLinkedinReply } from "@/lib/linkedin/messages/forwardToAgentSdr";
 import { processLeadAcceptance } from "@/lib/linkedin/acceptanceMessage";
 import { NOT_OUTREACH_CONTACT, counterpartPublicIdentifier } from "@/lib/linkedin/outreachContact";
-import { isKeptChat, isOutreachContact } from "@/lib/linkedin/outreachContact.server";
+import { isKeptChat, outreachContactPeople, type OutreachContactPerson } from "@/lib/linkedin/outreachContact.server";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
 import { serializeError } from "@/lib/linkedin/serializeError";
 import { companies, people } from "@/lib/leads/schema";
@@ -232,8 +233,12 @@ async function handle(req: NextRequest, body: WebhookBody) {
     // own business: no Connection, no Message, and the ledger keeps nothing of
     // the person or the text. A lead's message never reaches this check.
     const publicIdentifier = counterpartPublicIdentifier(body, participantProviderId);
+    // Without a lead on this account: the Persons the sender is an outreach
+    // contact as, by rule (b) or (c). None means a personal contact.
+    let contacts: OutreachContactPerson[] = [];
     if (!lead) {
-      if (!(await isOutreachContact({ providerId: participantProviderId, publicIdentifier }))) {
+      contacts = await outreachContactPeople({ providerId: participantProviderId, publicIdentifier });
+      if (contacts.length === 0) {
         await finishWebhookEventWithoutContent(
           webhookEvent.id,
           body,
@@ -292,17 +297,58 @@ async function handle(req: NextRequest, body: WebhookBody) {
         await finish("skipped");
         return response;
       }
+      // Our own invitation note coming back (a lead deleted while its invitation
+      // was pending, say): an echo, never a reply, as on a lead's chat.
+      if (await isStoredInvitationNote(messageText)) {
+        log.info(`Our own invitation note arrived as an inbound message — not a reply, ignoring`);
+        await finish("skipped");
+        return response;
+      }
       // An outreach contact without a lead on this account (rule b or c in
-      // outreachContact.ts): keep the message visible in the LinkedIn inbox,
-      // but do not turn it into CRM work. A CRM record is created only for a
-      // lead of this account, matching the Gmail rule that ignores senders who
-      // were never outreach targets.
-      await saveInboundMessage({
-        text: messageText,
-        linkedinMessageId: incomingMessageId,
-        connectionId: connection.id,
-      });
-      log.info(`Message saved to LinkedIn inbox only — sender is not an AgentSDR campaign lead`);
+      // outreachContact.ts): their reply stops their sequences like a lead's.
+      // It goes to the CRM for their Person, which stops their email, their
+      // LinkedIn leads on any account, WhatsApp and calling. The message has no
+      // lead of this account to sit on.
+      const reply = {
+        providerId: participantProviderId,
+        name: participantName,
+        headline: participantHeadline,
+        linkedinUrl: connection.linkedinUrl,
+        chatId: chatId ?? null,
+        accountId: account.linkedinId,
+        accountUsername: account.username,
+        sentAt: new Date(),
+      };
+      const [contact, ...otherContacts] = contacts;
+      if (contact && otherContacts.length === 0 && !contact.knownUnderOtherMemberId) {
+        await saveInboundMessage({
+          text: messageText,
+          linkedinMessageId: incomingMessageId,
+          connectionId: connection.id,
+          forward: { personId: contact.personId, ...reply },
+        });
+        log.info(`Reply sent to the CRM for this outreach contact — their sequences stop`);
+      } else {
+        // Not sure whose reply it is: two leads with this provider id belong to
+        // different people, or the profile URL matches someone known under
+        // another LinkedIn member id. A guess could stop the wrong person's
+        // sequences, so the reply is kept and waits in the CRM identity review,
+        // where picking the person replays it.
+        const reason = otherContacts.length > 0
+          ? `LinkedIn sender matches ${contacts.length} people in campaigns: pick the right person to stop their sequences`
+          : "LinkedIn sender's profile URL matches a campaign person known under another LinkedIn member id: check it is them before their sequences stop";
+        await saveInboundMessage({
+          text: messageText,
+          linkedinMessageId: incomingMessageId,
+          connectionId: connection.id,
+        });
+        await quarantineAmbiguousLinkedinReply(
+          { ...reply, messageText, linkedinMessageId: incomingMessageId ?? null },
+          reason,
+          `linkedin:webhook:${webhookEvent.id}`,
+        );
+        log.warn(`Not sure whose reply this is — kept and sent to the CRM identity review, not forwarded`);
+      }
       await finish("ok");
       return response;
     }
@@ -376,56 +422,55 @@ async function handle(req: NextRequest, body: WebhookBody) {
       return response;
     }
 
-    // ── Lead is in a post-acceptance status or ongoing REPLIED conversation ──
-    const handlesInboundReply =
-      isLinkedinReplyStatus(lead.status);
+    // ── Every other status: a reply. src/lib/linkedin/replyStatus.ts decides,
+    // for every status, whether the lead becomes REPLIED or keeps its status ──
+    const outcome = linkedinInboundOutcome(lead.status);
+    const isLateEcho = isLateInvitationEcho(
+      lead.status,
+      lead.invitationMessage ? fillTemplate(lead.invitationMessage, lead.variables) : null,
+      messageText,
+    );
 
-    if (handlesInboundReply) {
-      const isLateEcho = isLateInvitationEcho(
-        lead.status,
-        lead.invitationMessage ? fillTemplate(lead.invitationMessage, lead.variables) : null,
-        messageText,
-      );
+    if (isLateEcho) {
+      log.info(`Late echo detected (invitation text arrived after acceptance) — ignoring`);
+      await finish("skipped");
+      return response;
+    }
 
-      if (isLateEcho) {
-        log.info(`Late echo detected (invitation text arrived after acceptance) — ignoring`);
-        await finish("skipped");
-        return response;
-      }
+    if (isPersonalCampaignLead) {
+      log.info(`Lead belongs to a personal campaign — skipping AgentSDR forward`);
+    }
+    const result = await saveInboundMessage({
+      text: messageText,
+      linkedinMessageId: incomingMessageId,
+      connectionId: connection.id,
+      leadId: lead.id,
+      forward: isPersonalCampaignLead
+        ? undefined
+        : {
+            personId: lead.personId,
+            providerId: participantProviderId,
+            name: lead.name ?? participantName,
+            headline: lead.headline ?? participantHeadline,
+            linkedinUrl: lead.linkedinUrl ?? connection.linkedinUrl,
+            chatId,
+            accountId: account.linkedinId,
+            accountUsername: account.username,
+            sentAt: new Date(),
+          },
+    });
 
-      if (isPersonalCampaignLead) {
-        log.info(`Lead belongs to a personal campaign — skipping AgentSDR forward`);
-      }
-      const result = await saveInboundMessage({
-        text: messageText,
-        linkedinMessageId: incomingMessageId,
-        connectionId: connection.id,
-        leadId: lead.id,
-        forward: isPersonalCampaignLead
-          ? undefined
-          : {
-              personId: lead.personId,
-              providerId: participantProviderId,
-              name: lead.name ?? participantName,
-              headline: lead.headline ?? participantHeadline,
-              linkedinUrl: lead.linkedinUrl ?? connection.linkedinUrl,
-              chatId,
-              accountId: account.linkedinId,
-              accountUsername: account.username,
-              sentAt: new Date(),
-            },
-      });
-
-      if (result === "duplicate") {
-        log.info(`Duplicate inbound message — already stored`);
-      }
-      if (lead.status === "REPLIED") {
-        log.info(`Follow-up inbound message saved on REPLIED thread`);
-      } else {
-        log.info(`Genuine reply received — advancing to REPLIED (was: ${lead.status})`);
-        await db.update(leads).set({ status: "REPLIED" }).where(and(inOrg(leads), eq(leads.id, lead.id)));
-        log.info(`Lead status advanced: ${lead.status} → REPLIED`);
-      }
+    if (result === "duplicate") {
+      log.info(`Duplicate inbound message — already stored`);
+    }
+    if (lead.status === "REPLIED") {
+      log.info(`Follow-up inbound message saved on REPLIED thread`);
+    } else if (outcome === "reply_keep_status") {
+      log.info(`Reply saved and sent on — the lead stays ${lead.status}`);
+    } else {
+      log.info(`Genuine reply received — advancing to REPLIED (was: ${lead.status})`);
+      await db.update(leads).set({ status: "REPLIED" }).where(and(inOrg(leads), eq(leads.id, lead.id)));
+      log.info(`Lead status advanced: ${lead.status} → REPLIED`);
     }
 
     await finish("ok");

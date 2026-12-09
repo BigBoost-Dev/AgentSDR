@@ -15,6 +15,8 @@
 
 import { db } from "@/lib/db";
 import { inboundEvents } from "@/lib/inbox/schema";
+import { quarantineCrmIdentity } from "@/lib/crm/identity";
+import { linkedinCrmBodyText } from "./crmReplyText";
 import {
   processLinkedinInboundEvent,
   mapLinkedinPayload,
@@ -37,25 +39,57 @@ type ForwardPayload = {
   sentAt: Date | null;
 };
 
+/** A reply before its Person is known. */
+export type UnassignedLinkedinReply = Omit<ForwardPayload, "personId">;
+
+// Keep the stored payload stable so failed deliveries remain replayable. A message
+// with no text carries the no-text marker, so the CRM (and a replay) can take it.
+function storedReplyBody(payload: UnassignedLinkedinReply & { personId: string | null }) {
+  return {
+    personId: payload.personId,
+    providerId: payload.providerId,
+    name: payload.name,
+    headline: payload.headline,
+    linkedinUrl: payload.linkedinUrl,
+    chatId: payload.chatId,
+    accountId: payload.accountId,
+    accountUsername: payload.accountUsername,
+    messageText: linkedinCrmBodyText(payload.messageText),
+    linkedinMessageId: payload.linkedinMessageId,
+    sentAt: payload.sentAt ? payload.sentAt.toISOString() : null,
+  };
+}
+
+/**
+ * A reply whose sender cannot be tied to one Person for sure (several people
+ * match, or the profile URL matches someone known under another LinkedIn
+ * member id) is not forwarded: a guess could stop the wrong person's
+ * sequences. It waits in the CRM's identity review with the fields a forward
+ * carries, so picking the person there replays it into the CRM
+ * (identityExceptionReplayInput), which stops that person's sequences. A
+ * retried delivery updates the same review item.
+ */
+export async function quarantineAmbiguousLinkedinReply(
+  reply: UnassignedLinkedinReply,
+  reason: string,
+  fallbackEventKey: string,
+): Promise<void> {
+  await quarantineCrmIdentity({
+    channel: "linkedin",
+    accountRef: reply.accountId ?? "unknown",
+    sourceEventKey: reply.linkedinMessageId ?? fallbackEventKey,
+    identityValue: reply.providerId,
+    reason,
+    payload: storedReplyBody({ ...reply, personId: null }),
+  });
+}
+
 export async function forwardReplyToAgentSdr(
   payload: ForwardPayload,
   options: { throwOnError?: boolean } = {},
 ): Promise<void> {
   try {
-    // Keep the stored payload stable so failed deliveries remain replayable.
-    const body = {
-      personId: payload.personId,
-      providerId: payload.providerId,
-      name: payload.name,
-      headline: payload.headline,
-      linkedinUrl: payload.linkedinUrl,
-      chatId: payload.chatId,
-      accountId: payload.accountId,
-      accountUsername: payload.accountUsername,
-      messageText: payload.messageText,
-      linkedinMessageId: payload.linkedinMessageId,
-      sentAt: payload.sentAt ? payload.sentAt.toISOString() : null,
-    };
+    const body = storedReplyBody(payload);
 
     const mapped = mapLinkedinPayload(body);
     const title = mapped?.name || mapped?.providerId || null;

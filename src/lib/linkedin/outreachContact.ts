@@ -6,11 +6,13 @@
  * kept (stored, listed, readable) only when the other person is an outreach
  * contact of the organization:
  *   (a) a lead on that LinkedIn account with their provider id: the webhook's
- *       own lead lookup, the only path that forwards replies to the CRM;
+ *       own lead lookup;
  *   (b) a lead with that provider id in another LinkedIn campaign or on
  *       another sender account (PERSONAL campaigns excluded);
  *   (c) a Person whose LinkedIn URL is the sender's public identifier and who
  *       is in a LinkedIn (not PERSONAL), email, WhatsApp or calling campaign.
+ * A reply from any of them goes to the CRM for their Person, which stops every
+ * sequence of that person (a PERSONAL-campaign lead's never does).
  * Anyone else is personal: no Connection or Message row is written, and the
  * webhook ledger keeps only the delivery's own fields (redactedWebhookBody).
  *

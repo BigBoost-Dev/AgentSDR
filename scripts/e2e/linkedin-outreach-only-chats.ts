@@ -276,12 +276,12 @@ async function main() {
   });
 
   // ── Outreach contacts without a lead on this account: kept ────────────
-  await check("(b) a lead on another sender account: conversation and message kept, no CRM forward (as today)", async () => {
+  await check("(b) a lead on another sender account: conversation and message kept, and the reply reaches the CRM", async () => {
     const [conn] = await connectionOf(ELSEWHERE.providerId);
     assert(conn, "conversation kept");
     assert.equal(conn.leadId, null);
     assert.equal((await messagesOn([conn.id])).length, 1);
-    assert.equal((await crmConversationsOf(elsewherePerson.id)).length, 0);
+    assert.equal((await crmConversationsOf(elsewherePerson.id)).length, 1);
   });
 
   await check("(c) a person in an email campaign: conversation kept with their public identifier", async () => {
@@ -289,7 +289,7 @@ async function main() {
     assert(conn, "conversation kept");
     assert.equal(conn.linkedinUrl, EMAIL_ONLY.publicIdentifier);
     assert.equal((await messagesOn([conn.id])).length, 1);
-    assert.equal((await enrollment(emailOnly.id)).sequenceStatus, "in_follow_up", "known gap: not forwarded, email not stopped");
+    assert.equal((await enrollment(emailOnly.id)).sequenceStatus, "reply_received", "the reply stops their email");
   });
 
   await check("(c) an email-campaign person who accepts an invite is recorded", async () => {

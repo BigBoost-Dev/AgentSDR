@@ -56,6 +56,26 @@ Each release lists the database migrations it needs; see
 
 ### Fixed
 
+- **A LinkedIn reply from any outreach contact stops their sequences,
+  2026-12-09.** Only a lead of the account written to used to reach the CRM.
+  A reply from a lead on another sender account or campaign, or from a Person
+  with that LinkedIn URL in an email, WhatsApp or calling campaign, was stored
+  but never forwarded, so their email kept going; it now goes to the CRM for
+  that Person, which stops their email, LinkedIn, WhatsApp and calling. A
+  sender who matches two different people, or whose profile URL matches a
+  person known under another LinkedIn member id, is not guessed: the reply
+  waits in the CRM identity review, and resolving it replays the reply. A
+  message from a lead of that account in `PENDING`, `FAILED` or `CANCELLED`
+  was neither saved nor forwarded; every lead status now has a decided
+  outcome (`src/lib/linkedin/replyStatus.ts`): `PENDING` becomes Replied,
+  `FAILED` and `CANCELLED` keep their status, and all three reach the CRM.
+  Our own invitation note arriving as a message is an echo, not a reply: on a
+  `PENDING`, `FAILED` or `CANCELLED` lead too, and from a contact without a
+  lead when the note is one we stored (a lead deleted while its invitation was
+  pending). A LinkedIn reply with no text (an attachment or voice note) used to
+  fail the CRM step and retry until it gave up; it now reaches the CRM with a
+  marker text, as WhatsApp replies do, so it stops the sequences too.
+  Plan and results: `docs/plans/2026-12-09-linkedin-contact-reply-stops-sequences.md`.
 - **LinkedIn keeps only outreach conversations, 2026-12-08.** Unipile sends
   every chat of a connected account, and AgentSDR stored and listed the
   owner's personal conversations too ("Needs reply", "Connections only",
